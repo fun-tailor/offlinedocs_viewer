@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:id="@+id/action_add_bookmark"
+        android:title="@string/add_bookmark" />
+    <item
+        android:id="@+id/action_bookmarks"
+        android:title="@string/bookmarks" />
+    <item
+        android:id="@+id/action_pin_app_home"
+        android:title="@string/pin_app_home" />
+    <item
+        android:id="@+id/action_pin_launcher"
+        android:title="@string/pin_launcher" />
+    <item
+        android:id="@+id/action_switch_library"
+        android:title="@string/switch_library" />
+    <item
+        android:id="@+id/action_rebuild_index"
+        android:title="@string/rebuild_index" />
+    <item
+        android:id="@+id/action_change_folder"
+        android:title="@string/change_folder" />
+</menu>
