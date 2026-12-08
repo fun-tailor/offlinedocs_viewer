@@ -2,4 +2,36 @@
 <resources>
     <color name="ic_launcher_background">#1E88E5</color>
     <color name="toolbar_background">#FFFFFF</color>
+
+    <!-- Neutral gray Material 3 palette (day). No purple tint anywhere. -->
+    <color name="md_primary">#5F6368</color>
+    <color name="md_on_primary">#FFFFFF</color>
+    <color name="md_primary_container">#E8EAED</color>
+    <color name="md_on_primary_container">#202124</color>
+
+    <color name="md_secondary">#5F6368</color>
+    <color name="md_on_secondary">#FFFFFF</color>
+    <color name="md_secondary_container">#E8EAED</color>
+    <color name="md_on_secondary_container">#202124</color>
+
+    <color name="md_surface">#FFFFFF</color>
+    <color name="md_on_surface">#1F1F1F</color>
+    <color name="md_surface_variant">#F1F3F4</color>
+    <color name="md_on_surface_variant">#5F6368</color>
+    <color name="md_surface_container_lowest">#FFFFFF</color>
+    <color name="md_surface_container_low">#FAFAFA</color>
+    <color name="md_surface_container">#F5F5F5</color>
+    <color name="md_surface_container_high">#F1F3F4</color>
+    <color name="md_surface_container_highest">#E8EAED</color>
+    <color name="md_outline">#9AA0A6</color>
+    <color name="md_outline_variant">#DADCE0</color>
+
+    <color name="md_inverse_surface">#303030</color>
+    <color name="md_inverse_on_surface">#F1F3F4</color>
+    <color name="md_inverse_primary">#C4C7C5</color>
+
+    <color name="md_error">#B3261E</color>
+    <color name="md_on_error">#FFFFFF</color>
+    <color name="md_error_container">#F9DEDC</color>
+    <color name="md_on_error_container">#410E0B</color>
 </resources>

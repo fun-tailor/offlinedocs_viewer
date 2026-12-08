@@ -8,7 +8,8 @@ data class Bookmark(
     val libId: String,
     val path: String,
     val title: String,
-    val colorIndex: Int = -1
+    /** ARGB 颜色；[IconPalette.AUTO] 表示按标题自动取色。 */
+    val color: Int = IconPalette.AUTO
 )
 
 enum class BookmarkSaveResult {
@@ -33,8 +34,11 @@ object Bookmarks {
                 val path = item.optString("path")
                 if (libId.isBlank() || path.isBlank()) continue
                 val title = item.optString("title", path).ifBlank { path }
-                val colorIndex = item.optInt("color", -1)
-                result.add(Bookmark(libId, path, title, colorIndex))
+                val color = IconPalette.decodeStoredColor(
+                    item.optLong("color", -1L),
+                    item.has("color")
+                )
+                result.add(Bookmark(libId, path, title, color))
             }
             result
         } catch (_: Exception) {
@@ -68,6 +72,10 @@ object Bookmarks {
         saveAll(context, next)
     }
 
+    @Synchronized
+    fun find(context: Context, libId: String, path: String): Bookmark? =
+        list(context).firstOrNull { it.libId == libId && it.path == path }
+
     private fun saveAll(context: Context, bookmarks: List<Bookmark>) {
         val array = JSONArray()
         bookmarks.forEach { bookmark ->
@@ -76,7 +84,10 @@ object Bookmarks {
                     put("libId", bookmark.libId)
                     put("path", bookmark.path)
                     put("title", bookmark.title)
-                    if (bookmark.colorIndex >= 0) put("color", bookmark.colorIndex)
+                    if (bookmark.color != IconPalette.AUTO) {
+                        // 用无符号值保存，避免白色 0xFFFFFFFF 被当成 -1。
+                        put("color", bookmark.color.toLong() and 0xFFFFFFFFL)
+                    }
                 }
             )
         }

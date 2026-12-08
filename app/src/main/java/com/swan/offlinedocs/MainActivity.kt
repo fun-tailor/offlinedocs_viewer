@@ -2,7 +2,6 @@ package com.swan.offlinedocs
 
 import android.content.Intent
 import android.content.res.Configuration
-import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.DocumentsContract
@@ -15,12 +14,12 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
-import android.widget.PopupMenu
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.PopupMenu
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
@@ -39,11 +38,11 @@ import com.swan.offlinedocs.databinding.ActivityMainBinding
 import com.swan.offlinedocs.databinding.ItemPinnedBinding
 import com.swan.offlinedocs.ui.Bookmark
 import com.swan.offlinedocs.ui.BookmarkDialogs
-import com.swan.offlinedocs.ui.BookmarkSaveResult
 import com.swan.offlinedocs.ui.Bookmarks
 import com.swan.offlinedocs.ui.IconPalette
 import com.swan.offlinedocs.ui.PinResult
 import com.swan.offlinedocs.ui.PinnedItem
+import com.swan.offlinedocs.ui.RebuildDialog
 import com.swan.offlinedocs.ui.Shortcuts
 import com.swan.offlinedocs.web.SafPathHandler
 import kotlinx.coroutines.Dispatchers
@@ -104,10 +103,19 @@ class MainActivity : AppCompatActivity() {
     private fun setupInsets() {
         val contentBottom = dp(TOOLBAR_HEIGHT_DP)
 
+        // The page itself must start below the status bar. A top margin changes the
+        // WebView's real viewport (fixed headers inside the page move down too),
+        // which is more reliable than only adding padding.
         ViewCompat.setOnApplyWindowInsetsListener(binding.root) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             binding.statusBarScrim.updateLayoutParams { height = bars.top }
             binding.topShadow.updateLayoutParams<FrameLayout.LayoutParams> {
+                topMargin = bars.top
+            }
+            binding.webView.updateLayoutParams<FrameLayout.LayoutParams> {
+                topMargin = bars.top
+            }
+            binding.homeLayout.updateLayoutParams<FrameLayout.LayoutParams> {
                 topMargin = bars.top
             }
             binding.statusBarScrim.isVisible = bars.top > 0
@@ -129,7 +137,6 @@ class MainActivity : AppCompatActivity() {
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             view.updatePadding(
                 left = bars.left,
-                top = bars.top,
                 right = bars.right,
                 bottom = bars.bottom + contentBottom
             )
@@ -140,7 +147,6 @@ class MainActivity : AppCompatActivity() {
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             view.updatePadding(
                 left = bars.left,
-                top = bars.top,
                 right = bars.right,
                 bottom = bars.bottom + contentBottom
             )
@@ -204,9 +210,34 @@ class MainActivity : AppCompatActivity() {
             if (binding.webView.canGoForward()) binding.webView.goForward()
         }
         binding.btnHome.setOnClickListener { showHomeLayout() }
+        binding.btnHome.setOnLongClickListener {
+            val library = currentLib
+            if (binding.webView.isVisible && library != null) {
+                val target = when {
+                    library.files.containsKey(INDEX_FILE) -> INDEX_FILE
+                    else -> library.files.keys.firstOrNull()
+                }
+                if (target != null) {
+                    loadPath(target)
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        }
         binding.moreButton.setOnClickListener { showMenu() }
         binding.tvTitle.setOnClickListener {
             if ((index?.libraries?.size ?: 0) > 1) showLibraryPicker()
+        }
+        binding.tvTitle.setOnLongClickListener {
+            if (binding.webView.isVisible && currentLib != null) {
+                addBookmark()
+                true
+            } else {
+                false
+            }
         }
         updateNavigationButtons()
     }
@@ -340,7 +371,19 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderPinnedItems() {
         val items = Shortcuts.pinnedItems(this)
-        pinnedAdapter?.submit(items)
+        val bookmarks = Bookmarks.list(this).associateBy { it.libId to it.path }
+        val displays = items.map { item ->
+            val bookmark = bookmarks[item.libId to item.path]
+            val title = bookmark?.title?.takeIf { it.isNotBlank() }
+                ?: item.title.ifBlank { item.path }
+            val color = if (bookmark != null) {
+                IconPalette.displayColor(bookmark.color)
+            } else {
+                IconPalette.colorForTitle(title)
+            }
+            PinnedDisplay(item, title, color)
+        }
+        pinnedAdapter?.submit(displays)
         binding.emptyText.isVisible = items.isEmpty()
         binding.emptyText.setText(
             if (index == null) R.string.home_pick_folder else R.string.home_no_pins
@@ -411,18 +454,12 @@ class MainActivity : AppCompatActivity() {
 
         val path = currentPath()
         val name = pageTitle()
-        BookmarkDialogs.showAdd(this, library.name, path, name) { savedName, colorIndex ->
-            val result = Bookmarks.save(
+        BookmarkDialogs.showAdd(this, library.name, path, name) { savedName, color ->
+            Bookmarks.save(
                 this,
-                Bookmark(library.id, path, savedName, colorIndex)
+                Bookmark(library.id, path, savedName, color)
             )
-            toast(
-                if (result == BookmarkSaveResult.ADDED) {
-                    R.string.bookmark_added
-                } else {
-                    R.string.bookmark_updated
-                }
-            )
+            renderPinnedItems()
         }
     }
 
@@ -464,9 +501,12 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        val path = currentPath()
+        val bookmark = Bookmarks.find(this, library.id, path)
+        val title = bookmark?.title?.takeIf { it.isNotBlank() } ?: pageTitle()
         val result = Shortcuts.addPinned(
             this,
-            PinnedItem(library.id, currentPath(), pageTitle())
+            PinnedItem(library.id, path, title)
         )
         when (result) {
             PinResult.ADDED -> toast(R.string.pinned_to_app)
@@ -536,7 +576,28 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (scanning) return
-        scanAndApply(Uri.parse(current.treeUri), current.rootName, isInitial = false)
+
+        RebuildDialog.show(
+            context = this,
+            libraries = current.libraries,
+            onIncremental = {
+                scanAndApply(
+                    Uri.parse(current.treeUri),
+                    current.rootName,
+                    isInitial = false,
+                    incremental = true
+                )
+            },
+            onFull = {
+                scanAndApply(
+                    Uri.parse(current.treeUri),
+                    current.rootName,
+                    isInitial = false,
+                    incremental = false
+                )
+            },
+            onLibrary = { library -> rescanLibrary(library) }
+        )
     }
 
     private fun handlePickedDirectory(uri: Uri) {
@@ -574,15 +635,31 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun scanAndApply(treeUri: Uri, rootName: String, isInitial: Boolean) {
+    private fun scanAndApply(
+        treeUri: Uri,
+        rootName: String,
+        isInitial: Boolean,
+        incremental: Boolean = false
+    ) {
         if (scanning) return
         scanning = true
         showBusy(true, R.string.scanning)
+        val previousIndex = index
 
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val scanned = SafScanner.scan(contentResolver, treeUri, rootName)
+                    val scanned = if (incremental) {
+                        val base = previousIndex ?: error("索引不存在")
+                        SafScanner.scanIncremental(
+                            contentResolver,
+                            treeUri,
+                            rootName,
+                            base
+                        )
+                    } else {
+                        SafScanner.scan(contentResolver, treeUri, rootName)
+                    }
                     if (scanned.libraries.isNotEmpty()) {
                         IndexStore.save(this@MainActivity, scanned)
                     }
@@ -598,6 +675,16 @@ class MainActivity : AppCompatActivity() {
                 if (scanned.libraries.isEmpty()) {
                     toast(R.string.no_libraries)
                     if (index == null) showHomeLayout()
+                    return@onSuccess
+                }
+
+                val addedCount = if (incremental) {
+                    scanned.libraries.size - (previousIndex?.libraries?.size ?: 0)
+                } else {
+                    0
+                }
+                if (incremental && addedCount <= 0) {
+                    toast(R.string.index_incremental_none)
                     return@onSuccess
                 }
 
@@ -634,13 +721,83 @@ class MainActivity : AppCompatActivity() {
 
                 renderPinnedItems()
                 val fileCount = scanned.libraries.sumOf { it.files.size }
-                if (isInitial) {
-                    toast(getString(R.string.index_imported, scanned.libraries.size, fileCount))
-                } else {
-                    toast(getString(R.string.index_updated, scanned.libraries.size, fileCount))
+                when {
+                    isInitial ->
+                        toast(getString(R.string.index_imported, scanned.libraries.size, fileCount))
+
+                    incremental -> toast(
+                        getString(
+                            R.string.index_incremental_done,
+                            addedCount,
+                            scanned.libraries.size,
+                            fileCount
+                        )
+                    )
+
+                    else ->
+                        toast(getString(R.string.index_updated, scanned.libraries.size, fileCount))
                 }
             }.onFailure { error ->
                 toast(getString(R.string.scan_failed, error.message ?: getString(R.string.unknown_error)))
+            }
+        }
+    }
+
+    private fun rescanLibrary(library: DocLibrary) {
+        val current = index ?: return
+        if (scanning) return
+        scanning = true
+        showBusy(true, R.string.scanning)
+        binding.scanText.text = getString(R.string.rescanning_library, library.name)
+        val treeUri = Uri.parse(current.treeUri)
+
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val updated = SafScanner.rescanLibrary(
+                        contentResolver,
+                        treeUri,
+                        library
+                    )
+                    val updatedIndex = current.copy(
+                        libraries = current.libraries.map {
+                            if (it.id == updated.id) updated else it
+                        }
+                    )
+                    IndexStore.save(this@MainActivity, updatedIndex)
+                    updatedIndex to updated
+                }
+            }
+
+            scanning = false
+            if (isFinishing || isDestroyed) return@launch
+            showBusy(false)
+
+            result.onSuccess { (updatedIndex, updated) ->
+                index = updatedIndex
+                val viewingThisLibrary =
+                    binding.webView.isVisible && currentLib?.id == updated.id
+                if (viewingThisLibrary) {
+                    selectLibrary(updated, currentPath())
+                } else if (currentLib?.id == updated.id) {
+                    currentLib = updated
+                    loader = buildLoader(updated)
+                }
+                renderPinnedItems()
+                toast(
+                    getString(
+                        R.string.library_rescanned,
+                        updated.name,
+                        updated.files.size
+                    )
+                )
+            }.onFailure { error ->
+                toast(
+                    getString(
+                        R.string.scan_failed,
+                        error.message ?: getString(R.string.unknown_error)
+                    )
+                )
             }
         }
     }
@@ -700,16 +857,26 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateDisplayTitle(library: DocLibrary) {
         val pageTitle = binding.webView.title?.trim()
+        val badTitle = pageTitle.isNullOrBlank() ||
+            pageTitle.startsWith("http://", ignoreCase = true) ||
+            pageTitle.startsWith("https://", ignoreCase = true)
         binding.tvTitle.text = when {
-            pageTitle.isNullOrBlank() -> library.name
+            badTitle -> library.name
             pageTitle.equals(library.name, ignoreCase = true) -> pageTitle
             else -> "${library.name} · $pageTitle"
         }
     }
 
     private fun pageTitle(): String {
+        val path = currentPath()
+        val fallback = path.trimEnd('/').substringAfterLast('/').ifBlank { path }
         val title = binding.webView.title?.trim()
-        return if (!title.isNullOrBlank()) title else currentPath()
+        return when {
+            title.isNullOrBlank() -> fallback
+            title.startsWith("http://", ignoreCase = true) ||
+                title.startsWith("https://", ignoreCase = true) -> fallback
+            else -> title
+        }
     }
 
     private fun urlFor(path: String): String =
@@ -762,12 +929,18 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
+    private data class PinnedDisplay(
+        val item: PinnedItem,
+        val title: String,
+        val color: Int
+    )
+
     private inner class PinnedAdapter(
         private val onClick: (PinnedItem) -> Unit,
         private val onLongClick: (PinnedItem) -> Unit
     ) : RecyclerView.Adapter<PinnedAdapter.Holder>() {
 
-        private var items: List<PinnedItem> = emptyList()
+        private var items: List<PinnedDisplay> = emptyList()
 
         inner class Holder(val binding: ItemPinnedBinding) :
             RecyclerView.ViewHolder(binding.root)
@@ -782,17 +955,18 @@ class MainActivity : AppCompatActivity() {
         }
 
         override fun onBindViewHolder(holder: Holder, position: Int) {
-            val item = items[position]
-            val title = item.title.ifBlank { item.path }
+            val display = items[position]
+            val item = display.item
 
-            holder.binding.tvIcon.text = IconPalette.initialOf(title)
-            holder.binding.tvIcon.background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(16).toFloat()
-                setColor(IconPalette.colorForTitle(title))
-            }
-            holder.binding.tvTitle.text = title
-            holder.binding.root.contentDescription = title
+            holder.binding.tvIcon.text = IconPalette.initialOf(display.title)
+            holder.binding.tvIcon.setTextColor(IconPalette.contentColor(display.color))
+            holder.binding.tvIcon.background = IconPalette.iconBackground(
+                display.color,
+                dp(16).toFloat(),
+                resources.displayMetrics.density
+            )
+            holder.binding.tvTitle.text = display.title
+            holder.binding.root.contentDescription = display.title
             holder.binding.root.setOnClickListener { onClick(item) }
             holder.binding.root.setOnLongClickListener {
                 onLongClick(item)
@@ -802,7 +976,7 @@ class MainActivity : AppCompatActivity() {
 
         override fun getItemCount(): Int = items.size
 
-        fun submit(newItems: List<PinnedItem>) {
+        fun submit(newItems: List<PinnedDisplay>) {
             items = newItems
             notifyDataSetChanged()
         }

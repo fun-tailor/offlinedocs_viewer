@@ -61,6 +61,87 @@ object SafScanner {
         )
     }
 
+    /**
+     * 增量扫描：保留已有库的文件列表，只查找尚未收录的顶层库文件夹
+     * （顶层目录或根目录本身，且其中包含 index.html）。
+     * 已存在库内部新增/删除的文件不会在这里刷新，需要“完整重扫”。
+     */
+    fun scanIncremental(
+        resolver: ContentResolver,
+        treeUri: Uri,
+        rootName: String,
+        existing: LibraryIndex
+    ): LibraryIndex {
+        val rootDocumentId = DocumentsContract.getTreeDocumentId(treeUri)
+        val rootChildren = listChildren(resolver, treeUri, rootDocumentId)
+            ?: error("无法读取所选文件夹，请检查目录权限")
+
+        val librariesById = LinkedHashMap<String, DocLibrary>()
+        existing.libraries.forEach { librariesById[it.id] = it }
+
+        val rootHasIndex = rootChildren.any { !it.isDirectory && it.name == INDEX_FILE }
+        if (rootHasIndex && !librariesById.containsKey(ROOT_LIBRARY_ID)) {
+            librariesById[ROOT_LIBRARY_ID] = DocLibrary(
+                id = ROOT_LIBRARY_ID,
+                name = rootName,
+                files = scanLibrary(resolver, treeUri, rootDocumentId, rootChildren)
+            )
+        } else if (!rootHasIndex) {
+            rootChildren
+                .asSequence()
+                .filter { it.isDirectory && it.name.isNotBlank() }
+                .sortedBy { it.name }
+                .forEach { directory ->
+                    if (librariesById.containsKey(directory.name)) return@forEach
+                    val children = listChildren(resolver, treeUri, directory.documentId)
+                        ?: return@forEach
+                    if (children.none { !it.isDirectory && it.name == INDEX_FILE }) {
+                        return@forEach
+                    }
+                    librariesById[directory.name] = DocLibrary(
+                        id = directory.name,
+                        name = directory.name,
+                        files = scanLibrary(resolver, treeUri, directory.documentId, children)
+                    )
+                }
+        }
+
+        return LibraryIndex(
+            treeUri = treeUri.toString(),
+            rootName = rootName,
+            libraries = librariesById.values.toList()
+        )
+    }
+
+    /** 只重建一个库的文件列表。 */
+    fun rescanLibrary(
+        resolver: ContentResolver,
+        treeUri: Uri,
+        library: DocLibrary
+    ): DocLibrary {
+        val rootDocumentId = DocumentsContract.getTreeDocumentId(treeUri)
+        val rootChildren = listChildren(resolver, treeUri, rootDocumentId)
+            ?: error("无法读取所选文件夹，请检查目录权限")
+
+        if (library.id == ROOT_LIBRARY_ID) {
+            return library.copy(
+                files = scanLibrary(resolver, treeUri, rootDocumentId, rootChildren)
+            )
+        }
+
+        val directory = rootChildren.firstOrNull {
+            it.isDirectory && it.name == library.id
+        } ?: error("库文件夹“${library.name}”已不存在")
+        val children = listChildren(resolver, treeUri, directory.documentId)
+            ?: error("无法读取库“${library.name}”")
+        if (children.none { !it.isDirectory && it.name == INDEX_FILE }) {
+            error("库“${library.name}”中未找到 index.html")
+        }
+        return library.copy(
+            files = scanLibrary(resolver, treeUri, directory.documentId, children)
+        )
+    }
+
     private fun scanLibrary(
         resolver: ContentResolver,
         treeUri: Uri,

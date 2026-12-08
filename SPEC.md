@@ -1,62 +1,75 @@
-#  Offline Docs Reader (Android)
+# Offline Docs Reader (Android) — 实施规格
 
----
+> 本文件描述当前已实现的版本，而不是最初草案。
+> 包名 `com.swan.offlinedocs`，纯 View 体系（没有引入 Compose）。
 
 ## 1. 项目概述
 
-一个极简 Android 应用：用户通过 SAF 选择一个"文档根目录"，应用递归扫描其中的**多个文档库**（每个库 = 一个包含 `index.html` 的子目录，例如 `docs/python/`、`docs/rust/`），用 WebView 离线浏览。支持书签、固定到桌面、手动重建索引、多库切换。
+用户通过 SAF（Storage Access Framework）选择一个文档根目录，应用递归扫描其中的一个或多个静态文档库（每个库是一个包含 `index.html` 的目录），建立“相对路径 → SAF document URI”的索引，然后用 WebView 离线浏览。
 
-**核心原理**：不用 `file://`，用 `WebViewAssetLoader` + 自定义 `PathHandler` 把 SAF 里的文件按路径映射到虚拟域名 `https://appassets.androidplatform.net/`。**每次只加载当前库一个 loader**，这样库内相对路径、根绝对路径（`/xxx`）、Sphinx/rustdoc 生成的链接全部自然工作。
+核心做法：
 
----
+- 不暴露 `file://`，使用 `WebViewAssetLoader` + 自定义 `PathHandler`，把 SAF 文件映射到虚拟域名 `https://appassets.androidplatform.net/`。
+- 每个库单独构建一个 loader，库根就是虚拟域名根，库内相对路径、`/` 绝对路径、Sphinx/rustdoc 生成的链接都能正常工作。
+- 无 `INTERNET` 权限，不申请存储权限。
 
-## 2. 技术栈与版本
+## 2. 技术栈与构建
 
 | 项 | 值 |
-|---|---|
+| --- | --- |
 | 语言 | Kotlin |
-| UI | View 体系 + Material Components |
-| compileSdk / minSdk / targetSdk | `36` / `31` / `36` |
-| Java / Kotlin target | 以实施为准 |
-| AGP / Gradle |  以实施为准 |
+| UI | View + XML + Material Components（未使用 Compose） |
+| compileSdk / minSdk / targetSdk | 36 / 31 / 36 |
+| Java / Kotlin target | 17 |
+| AGP / Gradle | 8.13.0 / 8.14.3 |
+| Kotlin | 2.2.10 |
 | applicationId | `com.swan.offlinedocs` |
 
-依赖：
+依赖（`app/build.gradle.kts`）：
 
 ```kotlin
-implementation("androidx.core:core-ktx:1.13.1")
+implementation("androidx.core:core-ktx:1.16.0")
 implementation("androidx.appcompat:appcompat:1.7.0")
 implementation("com.google.android.material:material:1.12.0")
 implementation("androidx.webkit:webkit:1.11.0")
-implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.4")
+implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.10.0")
+implementation("androidx.activity:activity-ktx:1.12.0")
+implementation("androidx.recyclerview:recyclerview:1.3.2")
 ```
 
 `AndroidManifest.xml`：
 
-- 不申请 `INTERNET`、不申请存储权限（SAF 不需要）。
-- `MainActivity` 设置 `launchMode="singleTask"`、`configChanges="orientation|screenSize|keyboardHidden"`。
+- 不申请 `INTERNET`、不申请存储权限。
+- `MainActivity` 使用 `launchMode="singleTask"`、`configChanges="orientation|screenSize|keyboardHidden"`、`enableOnBackInvokedCallback="true"`。
 
----
+构建命令：
 
-## 3. 数据模型
+```powershell
+.\gradlew.bat :app:assembleDebug
+.\gradlew.bat :app:lintDebug
+```
+
+## 3. 数据模型与持久化
 
 ### 3.1 运行期模型
 
 ```kotlin
 data class DocLibrary(
-    val id: String,            // 唯一标识：root 库用 "__root__"，子目录库用目录名
-    val name: String,          // 显示名：库目录名（root 库用根目录名）
-    val files: Map<String, String>  // 相对库根的路径 -> SAF document URI 字符串
+    val id: String,                 // "__root__" 或第一层目录名
+    val name: String,               // 显示名
+    val files: Map<String, String>  // 相对库根路径 -> SAF document URI
 )
 
 data class LibraryIndex(
-    val treeUri: String,       // 用户选择的根目录 tree URI
-    val rootName: String,      // 根目录显示名
+    val treeUri: String,
+    val rootName: String,
     val libraries: List<DocLibrary>
 )
 ```
 
-### 3.2 持久化 JSON（`filesDir/index.json`）
+### 3.2 索引文件
+
+`filesDir/index.json`，格式：
 
 ```json
 {
@@ -76,305 +89,353 @@ data class LibraryIndex(
 }
 ```
 
-文件大小预计几 MB 级别（Python + Rust docs 合计几万文件），JSON 可接受。读写均在 IO 线程。
+- 保存采用临时文件 + rename，避免写一半损坏。
+- 读取失败返回 `null`，走首次选择目录流程。
+- 扫描结果为空时不覆盖已有索引。
 
 ### 3.3 SharedPreferences（名 `prefs`）
 
 | key | 含义 |
-|---|---|
+| --- | --- |
 | `last_lib` | 上次打开的库 id |
 | `last_path:<libId>` | 该库上次浏览的相对路径 |
-| `bookmarks` | JSON 数组：`[{"libId":"...","path":"...","title":"..."}]` |
-| `pinned_items` | **（新增）** JSON 数组，App 主界面置顶卡片：`[{"libId":"...","path":"...","title":"..."}]`，最多 8 个，先到先得，新加的在最前。 |
+| `bookmarks` | JSON 数组：`libId/path/title/color` |
+| `pinned_items` | App 主页置顶卡片：`libId/path/title`，最多 8 个 |
 
----
+### 3.4 书签颜色
 
-## 4. 扫描规则（关键，务必按此实现）
+```kotlin
+data class Bookmark(
+    val libId: String,
+    val path: String,
+    val title: String,
+    val color: Int = IconPalette.AUTO
+)
+```
+
+- `IconPalette.AUTO`（0）表示“不选颜色”。
+- 新颜色以无符号 ARGB 保存（白色 `0xFFFFFFFF` 不会和 `-1` 混淆）。
+- 旧版本保存的是调色板下标，读取时按固定的旧调色板顺序迁移。
+- “不选颜色”的书签在列表和 App 主页统一显示为淡灰色图标。
+- 置顶卡片没有独立颜色字段：如果同一 `(libId, path)` 有书签，就沿用书签颜色；没有书签时按标题哈希取色。
+
+## 4. 文档库识别与扫描
 
 用户通过 `ActivityResultContracts.OpenDocumentTree` 选择根目录 `R`。
 
-1. 检查 `R` 的**直接子项**中是否有 `index.html`（按 `COLUMN_DISPLAY_NAME` 匹配）：
-   - **有** → `R` 自身是一个库：`id="__root__"`、`name=R 的目录名`，递归扫描 `R` 全部文件。**此时不再把任何子目录当库**（避免重复）。
-   - **无** → 进入第 2 步。
+### 4.1 全量扫描
+
+1. 检查 `R` 的直接子项是否有 `index.html`：
+   - 有：`R` 自身是一个库，`id="__root__"`，递归扫描 `R` 全部文件；不再把子目录当库。
+   - 无：进入第 2 步。
 2. 遍历 `R` 的每个**直接子目录** `D`：
-   - 若 `D` 的**直接子项**含 `index.html` → `D` 是一个库：`id=D 的目录名`、`name=D 的目录名`，递归扫描 `D` 全部文件。
-   - 否则跳过 `D`，**不深入**（避免把库内部子页面误判为库，也避免无谓全盘扫描）。
-3. 若最终库数量为 0 → 提示"未找到包含 index.html 的文档库"，不覆盖已有索引，保留原索引文件。
+   - `D` 的直接子项含 `index.html`：`D` 是一个库，`id=D 的目录名`，递归扫描 `D`。
+   - 否则跳过 `D`，不深入。
+3. 若库数量为 0：提示“未找到包含 index.html 的文档库”，保留旧索引。
 
-扫描实现要求：
+实现要求：
 
-- 用 `DocumentsContract.buildChildDocumentsUriUsingTree` + `resolver.query` 读取 `COLUMN_DOCUMENT_ID / COLUMN_DISPLAY_NAME / COLUMN_MIME_TYPE`，**不要用 `DocumentFile.listFiles()` 递归**（大目录下慢一个量级）。
-- 递归用显式栈（`ArrayDeque`）而非函数递归，避免栈溢出。
-- 全部在 `Dispatchers.IO` 执行，UI 显示 `LinearProgressIndicator`（indeterminate 即可），扫描完成前禁止交互。
-- 文件路径 key 使用 `父前缀 + "/" + name`，根层文件就是 `name`，分隔符固定 `/`。
-- 一个库内路径若出现重复（理论上不会），后者覆盖前者。
+- 用 `DocumentsContract.buildChildDocumentsUriUsingTree` + `ContentResolver.query` 读取 `DOCUMENT_ID / DISPLAY_NAME / MIME_TYPE`。
+- 递归使用显式栈（`ArrayDeque`），不使用函数递归。
+- 全部在 `Dispatchers.IO` 执行，UI 显示 indeterminate 进度遮罩。
+- 文件路径 key 使用 `父前缀 + "/" + name`，根层文件就是 `name`。
 
----
+### 4.2 增量更新
+
+`SafScanner.scanIncremental(...)`：
+
+- 保留已有库的文件列表（不重新扫描已有库内部）。
+- 只查找尚未收录的顶层库目录（含 `index.html`）。
+- 如果根目录当前有 `index.html` 且 `__root__` 还没收录，则把根目录作为新库扫描。
+- 没有新增库时不修改现有索引，只提示“未发现新增的文档库”。
+
+### 4.3 单库重建
+
+`SafScanner.rescanLibrary(...)`：
+
+- `__root__`：重新扫描根目录。
+- 其他库：在根目录第一层找到同名目录，要求直接子项含 `index.html`，只重新扫描该库，替换索引中的该库。
+- 当前正在浏览该库时，重建完成后重新加载当前路径；路径失效则回退到库的 `index.html`。
 
 ## 5. 模块与文件清单
 
-```
+```text
 app/src/main/
 ├── AndroidManifest.xml
 ├── java/com/swan/offlinedocs/
-│   ├── MainActivity.kt
+│   ├── MainActivity.kt                 // UI、WebView、菜单、书签、扫描编排
 │   ├── data/
-│   │   ├── DocLibrary.kt          // 3.1 的数据类
-│   │   ├── LibraryIndex.kt        // 含 toJson() / fromJson()
-│   │   ├── IndexStore.kt          // save(ctx, index) / load(ctx): LibraryIndex?
-│   │   └── SafScanner.kt          // scan(resolver, treeUri, rootName): LibraryIndex
+│   │   ├── DocLibrary.kt
+│   │   ├── LibraryIndex.kt
+│   │   ├── IndexStore.kt
+│   │   └── SafScanner.kt               // 全量 / 增量 / 单库重建
 │   ├── web/
-│   │   ├── MimeTypes.kt           // 扩展名 -> MIME（含 charset）
-│   │   └── SafPathHandler.kt      // WebViewAssetLoader.PathHandler
+│   │   ├── MimeTypes.kt
+│   │   └── SafPathHandler.kt
 │   └── ui/
-│       ├── Bookmarks.kt           // 书签读写，data class Bookmark(libId, path, title)
-│       └── Shortcuts.kt           // pinToHome(activity, libId, path, title)
+│       ├── Bookmarks.kt                // 书签 JSON + 颜色迁移
+│       ├── BookmarkDialogs.kt          // 添加 / 列表 / 自定义颜色
+│       ├── IconPalette.kt              // 色板、颜色兼容、图标底色
+│       ├── Shortcuts.kt                // App 主页置顶 + 桌面快捷方式
+│       └── RebuildDialog.kt            // 重建索引对话框
 └── res/
     ├── layout/activity_main.xml
-    ├── drawable/ic_more_vert.xml
-    └── values/strings.xml
+    ├── layout/item_pinned.xml
+    ├── layout/item_bookmark.xml
+    ├── layout/dialog_add_bookmark.xml
+    ├── layout/dialog_bookmarks.xml
+    ├── layout/dialog_custom_color.xml
+    ├── layout/dialog_rebuild_index.xml
+    ├── layout/item_rebuild_library.xml
+    ├── drawable/ ...
+    └── values/{colors,themes,strings}.xml
 ```
-
----
 
 ## 6. 核心实现契约
 
-### 6.1 `SafScanner`
-
-```kotlin
-object SafScanner {
-    fun scan(resolver: ContentResolver, treeUri: Uri, rootName: String): LibraryIndex
-}
-```
-
-按第 4 节规则实现。`rootName` 由调用方从 `DocumentFile.fromTreeUri(ctx, treeUri)?.name` 取得（这一步只调一次，可接受）。若为 null 回退 `"docs"`。
-
-### 6.2 `SafPathHandler`
+### 6.1 SafPathHandler
 
 ```kotlin
 class SafPathHandler(
-    private val files: Map<String, String>,   // 当前库的 path -> uri
+    private val files: Map<String, String>,
     private val resolver: ContentResolver
 ) : WebViewAssetLoader.PathHandler
 ```
 
-- `handle(path: String)`：`path` 是去掉开头 `/` 的相对路径；空串按 `index.html` 处理。
-- 查 `files[path]`，未命中返回 `WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), null)`。
-- 命中则 `resolver.openInputStream(Uri.parse(uri))`，返回 `WebResourceResponse(mime, null, 200, "OK", mapOf("Content-Type" to mime), stream)`。
-- `mime` 由 `MimeTypes.of(path)` 提供，**charset 直接写在 MIME 字符串里**（如 `text/html; charset=utf-8`），`encoding` 参数传 `null`。
-- 打开流失败（权限被撤销等）同样返回 404。
+- `handle(path)`：去掉开头 `/`；空串或目录结尾按 `index.html`。
+- 未命中返回 404。
+- 命中则 `openInputStream(Uri.parse(files[path]))`。
+- **MIME 关键点**：`WebResourceResponse` 的 `mimeType` 只传基础类型（如 `text/html`），`encoding` 单独传 `utf-8`；同时设置 `Content-Type: mime; charset=utf-8` 和 `Cache-Control: no-store`。
+  - 不要把 `charset` 塞进 `mimeType` 再传 `encoding=null`，否则部分设备会把 HTML 当纯文本显示。
 
-### 6.3 `MimeTypes`
+### 6.2 库切换与 loader
 
-至少覆盖：`html/htm`、`css`、`js/mjs`、`json`、`svg`、`png`、`jpg/jpeg`、`gif`、`webp`、`ico`、`woff`、`woff2`、`ttf`、`otf`、`txt`、`xml`、`pdf`、`wasm`。未知扩展名回退 `MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"`。
+- `MainActivity` 持有 `currentLib` 和 `loader`。
+- 切换库时用该库的 `files` 构建新的 `WebViewAssetLoader`，清空历史（跨库时），加载上次路径或 `index.html`。
+- `shouldInterceptRequest` 交给当前 loader；非 `appassets.androidplatform.net` 的 URL 在 `shouldOverrideUrlLoading` 中拦截并提示离线模式。
+- `onPageFinished` 保存当前路径到 `last_path:<libId>`。
 
-### 6.4 库切换与 loader 生命周期
-
-- `MainActivity` 持有 `currentLib: DocLibrary?` 与 `loader: WebViewAssetLoader?`。
-- `selectLibrary(lib)`：
-  1. `currentLib = lib`
-  2. `loader = WebViewAssetLoader.Builder().addPathHandler("/", SafPathHandler(lib.files, contentResolver)).build()`
-  3. `webView.loadUrl(BASE + startPath)`，其中 `BASE = "https://appassets.androidplatform.net/"`，`startPath = prefs.getString("last_path:" + lib.id) ?: "index.html"`
-  4. 更新底部栏库名显示，保存 `last_lib`
-- `WebViewClient.shouldInterceptRequest` 返回 `loader?.shouldInterceptRequest(request.url)`，loader 为 null 时返回 `null`。
-- `onPageFinished` 中把当前 URL 的 path 部分存回 `last_path:<libId>`。
-
-> 切库重建 loader 的成本只是构造一个对象 + 引用 map，可忽略，换来的是"每个库根即虚拟域名根"，文档内任何 `../`、`/` 绝对路径都无需特殊处理。
-
-### 6.5 WebView 配置
+### 6.3 WebView 配置
 
 ```kotlin
-settings.javaScriptEnabled = true
-settings.domStorageEnabled = true
-settings.allowFileAccess = false
-settings.allowContentAccess = false
-settings.builtInZoomControls = true
-settings.displayZoomControls = false
+javaScriptEnabled = true
+domStorageEnabled = true
+allowFileAccess = false
+allowContentAccess = false
+builtInZoomControls = true
+displayZoomControls = false
 ```
 
-返回键：用 `OnBackPressedCallback`，`webView.canGoBack()` 则 `goBack()`，否则 `finish()`。
+### 6.4 返回键
 
-### 6.6 书签
+`OnBackPressedCallback`：
 
-- `Bookmark(libId, path, title)`，存于 `prefs` 的 `bookmarks`（JSON 数组）。
-- 添加：取当前 `libId` + `currentPath`（从 `webView.url` 解析 path），`title` 用 `webView.title` 非空则用之，否则用 path。同 `(libId, path)` 去重。
-- 列表：`AlertDialog.setItems`，点击项：若 `libId != currentLib.id` 先 `selectLibrary` 再 `loadUrl(BASE + path)`；否则直接 load。若目标文件不存在于当前索引，Toast "书签已失效"。
+- 扫描中：忽略。
+- WebView 可见且 `canGoBack()`：后退。
+- 否则：`finish()`。
 
-### 6.7 固定功能（桌面 & App 主界面）
+### 6.5 书签
 
-```kotlin
-ShortcutInfoCompat.Builder(ctx, "doc_" + libId.hashCode() + "_" + path.hashCode())
-    .setShortLabel(title.take(20))
-    .setLongLabel(title)
-    .setIcon(IconCompat.createWithResource(ctx, R.mipmap.ic_launcher))
-    .setIntent(Intent(ctx, MainActivity::class.java).apply {
-        action = Intent.ACTION_VIEW
-        putExtra(EXTRA_LIB_ID, libId)
-        putExtra(EXTRA_PATH, path)
-    })
-```
+- 菜单或长按底部标题打开“添加到书签”。
+- 对话框可编辑名称、查看库/路径、选择图标颜色：
+  - 第一个色块是“不选颜色”（淡灰 + 虚线框）。
+  - 预设色板 + 自定义 RGB 滑杆颜色。
+- 保存时按 `(libId, path)` 去重：存在则更新，不存在则新增。
+- 列表对话框使用 `RecyclerView`，超过一定数量可滚动；长按条目删除，删除不弹 Toast。
+- 点击书签：目标库不存在或路径失效时提示；否则切库并加载。
 
-`ShortcutManagerCompat.requestPinShortcut` 返回 false 时 Toast "当前桌面不支持固定快捷方式"。
+### 6.6 固定功能
 
-`onCreate` 与 `onNewIntent` 中若 intent 带 `EXTRA_LIB_ID`：按该 libId 选中库并加载 `EXTRA_PATH`（若 libId 在当前索引不存在，Toast "文档库已变更" 并回退默认库）。
+- **固定到 App 主界面**：`pinned_items`，最多 8 个，重复项移到最前；主页卡片点击打开页面，长按取消。
+- 卡片颜色：有同路径书签则使用书签颜色；书签为“不选”时统一淡灰；没有书签时按标题哈希取色。
+- **固定到桌面**：`ShortcutManagerCompat.requestPinShortcut`，携带 `EXTRA_LIB_ID` / `EXTRA_PATH`。不支持的桌面提示“当前桌面不支持固定快捷方式”。
+- `onCreate` / `onNewIntent` 收到上述 extra 时直接打开对应库和路径。
 
-提供两种固定方式：
-1. **固定到桌面**（ShortcutManager，同原逻辑）。
-2. **固定到 App 主界面**（快捷卡片，逻辑如下）：
-   - 数据存入 `prefs` 的 `pinned_items`，去重规则：同 `libId` 且同 `path` 视为同一个。
-   - **图标生成规则**：取 `title` 的首个字符（若为空或非字母数字，取 `?`），转为大写；背景色根据 `title` 的 hashCode 对预设的 Material 色板数组取模选择（如红、蓝、绿、黄等）。
-   - 点击卡片：等效于打开 `MainActivity` 并携带 `EXTRA_LIB_ID` 和 `EXTRA_PATH`。
+## 7. UI 与交互
 
+### 7.1 主布局
 
-### 6.8 索引刷新
+`activity_main.xml` 是 `FrameLayout`：
 
-菜单项"重建索引"：重新调用 `SafScanner.scan`（用当前 `treeUri`），成功则覆盖 `index.json`、重建 loader、刷新库列表、Toast "索引已更新：N 个库 / M 个文件"。失败或 0 库则保留旧索引并 Toast 原因。书签不随索引重建清空（失效项点击时提示）。
+1. WebView：铺满，默认隐藏。
+2. 主页 `homeLayout`：`RecyclerView` + `GridLayoutManager`（3 或 4 列），空状态提示。
+3. 状态栏白色遮罩 `statusBarScrim` + 3dp 顶部阴影。
+4. 底部工具栏 `bottomToolbar`：`56dp` + 导航栏 inset，白色/夜间深色背景。
 
----
+### 7.2 底部工具栏
 
-## 7. UI 规格
+从左到右：后退、前进、主页、标题/库名、更多。
 
-### 7.1 布局 `activity_main.xml`
+- 短按主页：回到 App 主页。
+- 长按主页：跳转到当前库的 `index.html`；在 App 主页（WebView 不可见）时长按无效。
+- 短按标题：库数量大于 1 时切换文档库。
+- 长按标题：当前有页面时添加到书签。
+- 更多：弹出菜单。
 
-根布局改为 `FrameLayout`，包含三个层级：
-1. **WebView**：铺满，默认 `visibility="gone"`（启动时先展示主页）。
-2. **主页视图（新增）** `id=homeLayout`：
-   - 铺满，内部为一个 `RecyclerView`（或 `GridLayoutView`，推荐 `RecyclerView` + `GridLayoutManager`，列数根据屏幕宽度设为 3 或 4）。
-   - 每个卡片：上方 64dp x 64dp 圆角图标（首字母居中，动态背景色），下方 `TextView` 显示截断的标题。
-   - 无数据时，居中显示提示文字：“点击右下角菜单选择文件夹”或“暂无置顶”。
-3. **底部工具栏（重写）** `id=bottomToolbar`，固定在最下方，`elevation="8dp"`，背景 `?attr/colorSurface`，水平 `LinearLayout`，高度 `56dp`：
-   - **后退** `id=btnBack`：`ImageButton`，Icon 为左箭头。
-   - **前进** `id=btnForward`：`ImageButton`，Icon 为右箭头。
-   - **主页** `id=btnHome`：`ImageButton`，Icon 为房子。
-   - **当前库名/标题** `id=tvTitle`：`layout_weight=1`，单行，文字居中（若在主页，显示“离线文档”）。
-   - **菜单** `id=moreButton`：竖三点。
+菜单项：
 
-### 7.2 菜单弹出项
-
-点击 `moreButton` 弹出 `PopupMenu`，顺序更新为：
 1. 添加到书签
 2. 书签…
-3. **固定到 App 主界面**
-4. 固定到桌面
-5. 切换文档库（仅库数量 > 1 时显示）
+3. 固定到 App 主界面
+4. 固定到桌面（部分启动器不支持）
+5. 切换文档库（多于一个库时显示）
 6. 重建索引
 7. 更换文件夹
 
-### 7.3 状态切换逻辑（主页 <-> WebView）
+### 7.3 重建索引对话框
 
-- 点击底部 `btnHome`：隐藏 `webView`，显示 `homeLayout`，同时 `btnBack` 和 `btnForward` 设为不可点击（`alpha=0.3`）。
-- 点击主页上的快捷卡片，或点击书签：显示 `webView`，隐藏 `homeLayout`，加载对应 URL。
-- `webView.canGoBack()` / `canGoForward()` 状态变化时，动态更新底部 `btnBack` / `btnForward` 的 `enabled` 状态和透明度。
+点击“重建索引”打开自定义对话框，分两层：
 
+- 上层卡片：`索引更新`，三个按钮：`增量更新`、`全量更新`、`取消`。
+- 下层：`自定义刷新`，列出库名 + 刷新图标：
+  - 默认显示前 3 个库，更多时显示“更多（N）”。
+  - 点击“更多”展开全部；条目多时可滚动。
+  - 点击刷新图标或整行只重建该库。
 
-### 7.4 Edge-to-edge（targetSdk 36 必须处理）
+### 7.4 主题与状态栏
 
-`onCreate` 调用 `enableEdgeToEdge()`。然后：
+- 使用显式中性灰 Material 3 颜色 token；不依赖 Material3 默认紫色调色板。
+- 阅读区背景保持白色（夜间为深色）。
+- 弹出菜单使用 `androidx.appcompat.widget.PopupMenu`，并显式设置灰底 `popupMenuStyle`，避免框架 `PopupMenu` 继续使用淡紫色背景。
+- Edge-to-edge：WebView 和主页通过 `topMargin = 状态栏高度` 让页面真正位于状态栏下方；底部预留导航栏 + 工具栏高度。只加 padding 不够，页面里的 `position: fixed` 标题仍可能顶到状态栏。
 
-- 底部栏：`ViewCompat.setOnApplyWindowInsetsListener(bottomBar) { v, insets -> v.updatePadding(bottom = insets.getInsets(systemBars()).bottom); insets }`
-- `WebView`：`ViewCompat.setOnApplyWindowInsetsListener(webView) { v, insets -> v.updatePadding(top = insets.getInsets(systemBars()).top); insets }`
+### 7.5 对话框与输入法
 
----
+- 添加书签对话框根部是 `ScrollView`，输入法弹出、窗口被压缩时仍可滚动到颜色选择区。
+- 窗口软键盘模式为 `ADJUST_RESIZE | STATE_ALWAYS_VISIBLE`。
+- 书签列表、重建索引列表均使用受限高度的 `RecyclerView` 滚动。
 
-## 8. 启动流程（`onCreate`）
+## 8. 启动流程
 
-```
-enableEdgeToEdge
-setContentView / 绑定控件 / setupWebView / setupBottomToolbar / setupHome
-
-val idx = IndexStore.load(this)
-if (idx == null) { 
-    showHomeLayout() // 显示空主页
-    pickDir.launch(null)
-    return 
-}
-
-// 判断是否通过快捷方式/书签意图启动
-val intentLib = intent?.getStringExtra(EXTRA_LIB_ID)
-val intentPath = intent?.getStringExtra(EXTRA_PATH)
-
-if (intentLib != null && intentPath != null) {
-    // 通过外部快捷方式启动，直接进内容
-    val lib = idx.libraries.find { it.id == intentLib }
-    if (lib != null) {
-        selectLibrary(lib, intentPath)
-        return
-    }
-}
-
-// 正常启动，进入主页
-showHomeLayout()
-// 刷新主页卡片
-renderPinnedItems()
-```
-
-*(注：`onNewIntent` 同理，如果从桌面卡片/快捷方式点击且 App 已在后台，则切换回 `webView` 并加载对应内容)*
-
----
+1. `enableEdgeToEdge`，绑定布局、WebView、工具栏、主页。
+2. 读取 `index.json`：
+   - 没有有效索引：显示空主页，并自动打开系统目录选择器（首次启动）。
+   - 有索引：显示 App 主页（不是自动恢复上次页面）。
+3. 如果启动 Intent 带 `EXTRA_LIB_ID` + `EXTRA_PATH`（桌面快捷方式/通知等）：
+   - 索引已加载：直接打开对应库和页面。
+   - 索引未加载：先暂存，加载完成后再打开。
+4. 正常启动始终显示主页；上次库/路径仅用于后续切换或打开卡片时恢复。
 
 ## 9. 边界与错误处理
 
 | 场景 | 处理 |
-|---|---|
-| 用户选目录后权限被系统撤销 | `openInputStream` 抛异常 → handler 返回 404；`onCreate` 加载失败时 Toast "目录权限已失效，请重新选择文件夹"（可在 `onPageFinished` 检测到 `index.html` 404 时触发，简单实现：忽略，由用户手动更换） |
-| 索引 JSON 损坏 | `IndexStore.load` 捕获异常返回 null，走首次流程 |
-| 扫描中旋转屏幕 | `configChanges` 已声明，Activity 不重建，扫描继续 |
-| 目标文件不存在（书签/快捷方式失效） | handler 404，页面空白；书签点击前先查当前库 `files` 含该 path，否则 Toast "书签已失效" |
-| 库目录名重复（root 下两个同名目录不可能，忽略） | — |
-| 无 `index.html` 的根目录 | 第 4 节规则 3 处理 |
-| 库数量为 1 | 隐藏"切换文档库"菜单项；底部左侧 `libName` 点击无操作（或 Toast 库名） |
+| --- | --- |
+| 权限被撤销 / 文件打不开 | handler 返回 404；页面可能空白，由用户更换文件夹 |
+| 索引 JSON 损坏 | 返回 `null`，重新选择目录 |
+| 扫描中旋转屏幕 | `configChanges` 避免重建，扫描继续 |
+| 书签/卡片路径失效 | 点击时提示“页面已失效”/“书签已失效” |
+| 根目录无 `index.html` 且第一层子目录也没有 | 提示 0 个库，保留旧索引 |
+| 增量扫描没有新库 | 提示“未发现新增的文档库”，不改索引 |
+| 单库目录被删除 | 提示扫描失败，原索引保持不变 |
+| 桌面不支持固定快捷方式 | Toast 提示，不崩溃 |
+| 外部链接 | 拦截并提示离线模式 |
 
----
+## 10. 非目标
 
-## 10. 非目标（不要做）
-
-- 不做目录列表页 / 文件浏览器。
+- 不做目录列表 / 文件浏览器。
 - 不做实时文件监听（`ContentObserver`）。
-- 不做搜索 UI（文档自带的 Sphinx/rustdoc 搜索页在 WebView 内可用即可）。
+- 不做应用内搜索 UI（文档自带搜索页可用即可）。
 - 不做下载、导入、压缩包解压。
-- 不做多窗口、分屏特殊适配。
+- 不做多窗口/分屏特殊适配。
 - 不支持 `file://`。
 - 不引入 Room / DataStore / Hilt。
 
----
-
 ## 11. 验收标准
 
-1. 首次启动弹出系统目录选择器；选一个含 `python/`、`rust/` 子目录（各自含 `index.html`）的根目录后，底部显示第一个库名，WebView 打开该库 `index.html`。
-2. 底部左侧点击可切换库；切到 Rust 库后，页面内 `../` 相对链接、`/` 绝对链接、`_static/` 下的 CSS/字体均正常加载，无 404、无样式丢失。
-3. 菜单"重建索引"后，若用户新增了 `go/` 库（含 `index.html`），库列表出现 `go`。
-4. "添加到书签"后，打开"书签…"能跳回该页；切到别的库再点该书签，自动切库并跳转。
-5. "固定到桌面"后，桌面出现快捷方式；冷启动 App 通过该快捷方式直接进入对应库的对应页面。
-6. 杀进程重启，App 直接打开上次的库与路径，无需重新选择目录。
-7. Android 15/16 设备上，底部栏不被导航栏遮挡，WebView 内容不被状态栏遮挡。
-8. 首次扫描 3 万文件级别的目录在 10 秒内完成（中端机，IO 线程，不 ANR）。
-9. 关闭网络后，Python/Rust 文档的页面、CSS、字体、文档内搜索全部可用（除文档自身引用的在线 CDN 资源外）。
+1. 首次启动弹出目录选择器；选择含多个库的根目录后打开第一个库的 `index.html`。
+2. 页面内相对链接、`/` 绝对链接、`_static/` CSS/字体正常加载，无 404、无样式丢失。
+3. `重建索引` 对话框：增量能发现新增库；全量能刷新所有库；单库重建只刷新一个库。
+4. 添加书签可改名、选预设色/自定义色/不选颜色；列表可滚动；长按删除且不弹“已删除”Toast。
+5. App 主页卡片颜色与同路径书签一致；书签为“不选”时卡片和列表都是统一淡灰色。
+6. 短按/长按标题和主页图标的行为符合 7.2。
+7. WebView 内容在状态栏下方，底部不被导航栏遮挡，页面内固定标题也不压状态栏。
+8. 菜单、对话框、按钮为中性灰主题，无淡紫色背景。
+9. 正常启动回到主页；快捷方式/书签 Intent 直接进页面。
+10. 支持固定快捷方式的桌面上可创建快捷方式；MIUI 等不支持时给出提示。
+11. `assembleDebug` 与 `lintDebug` 通过；扫描在 IO 线程执行，不 ANR。
 
----
+## 12. 已知限制
 
-## 12. 给 agent 的实现顺序建议
+- 桌面快捷方式依赖启动器；MIUI 实测无反应，功能保留但列为低优先级。
+- 增量更新只发现新库，不刷新已有库内部文件变化；需要时用全量更新或单库重建。
+- 文档若引用在线 CDN 资源，离线时仍会缺失。
+- 正常启动不恢复上次阅读页（产品选择），只回到 App 主页。
 
-1. 建工程、Manifest、依赖、主题（`Theme.Material3.DayNight.NoActionBar`）。
-2. `DocLibrary` / `LibraryIndex` / `IndexStore` / `MimeTypes`。
-3. `SafScanner`（先只支持 root 自身为库，跑通后再加子目录库规则）。
-4. `SafPathHandler` + `MainActivity` 的 WebView + loader + 单库加载。
-5. 底部栏、库切换、`last_lib` / `last_path` 持久化。
-6. 书签、PopupMenu。
-7. `Shortcuts` + intent extra 处理。
-8. edge-to-edge inset、进度条、错误 Toast。
-9. 用 Python Docs 与 Rust Docs 两个真实包做第 11 节验收。
+## 13. 构建与签名（更紧凑的 release 包）
 
+Debug APK 约 14.8 MB。更小的包不是“签名”本身带来的，而是 `release` 构建 + R8 代码压缩 + 资源压缩带来的；签名只是让 release 包能安装。
 
+### 13.1 生成 keystore（只做一次）
 
+```powershell
+keytool -genkeypair -v `
+  -keystore "$env:USERPROFILE\offline-docs.jks" `
+  -alias offlinedocs `
+  -keyalg RSA -keysize 2048 -validity 10000
+```
 
+把 keystore 放在项目目录之外，不要提交到仓库。
 
+### 13.2 `keystore.properties`（放项目根目录，加入 .gitignore）
 
+```properties
+storeFile=C:/Users/your-name/offline-docs.jks
+storePassword=你的密码
+keyAlias=offlinedocs
+keyPassword=你的密码
+```
 
+### 13.3 `app/build.gradle.kts`
 
+```kotlin
+import java.io.FileInputStream
+import java.util.Properties
 
+val keystorePropsFile = rootProject.file("keystore.properties")
+val keystoreProps = Properties().apply {
+    if (keystorePropsFile.exists()) {
+        FileInputStream(keystorePropsFile).use { load(it) }
+    }
+}
 
+android {
+    signingConfigs {
+        if (keystorePropsFile.exists()) {
+            create("release") {
+                storeFile = file(keystoreProps.getProperty("storeFile"))
+                storePassword = keystoreProps.getProperty("storePassword")
+                keyAlias = keystoreProps.getProperty("keyAlias")
+                keyPassword = keystoreProps.getProperty("keyPassword")
+            }
+        }
+    }
 
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+            if (keystorePropsFile.exists()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
+    }
+}
+```
 
+### 13.4 构建
 
+```powershell
+.\gradlew.bat :app:assembleRelease
+```
 
+产物：
 
+```text
+app/build/outputs/apk/release/app-release.apk
+```
+
+如果只是自己安装，不需要上架，保持默认的 `versionCode`/`versionName` 即可；以后更新时递增 `versionCode`。

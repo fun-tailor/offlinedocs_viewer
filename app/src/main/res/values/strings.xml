@@ -28,15 +28,17 @@
     <string name="pick_folder_first">请先选择文档文件夹</string>
     <string name="open_page_first">请先打开一个页面</string>
 
-    <string name="bookmark_added">已添加书签</string>
-    <string name="bookmark_updated">已更新书签</string>
-    <string name="bookmark_exists">书签已存在</string>
     <string name="no_bookmarks">暂无书签</string>
     <string name="bookmark_name">名称</string>
     <string name="bookmark_url">网址</string>
     <string name="bookmark_color">图标颜色</string>
+    <string name="bookmark_color_none">不选颜色</string>
+    <string name="bookmark_color_none_short">无</string>
+    <string name="custom_color">自定义颜色</string>
+    <string name="color_red">红</string>
+    <string name="color_green">绿</string>
+    <string name="color_blue">蓝</string>
     <string name="bookmark_delete_hint">长按书签可删除</string>
-    <string name="bookmark_deleted">书签已删除</string>
     <string name="delete_bookmark_title">删除书签？</string>
     <string name="save">保存</string>
     <string name="delete">删除</string>
@@ -52,6 +54,17 @@
 
     <string name="index_imported">已导入：%1$d 个库 / %2$d 个文件</string>
     <string name="index_updated">索引已更新：%1$d 个库 / %2$d 个文件</string>
+    <string name="index_incremental_done">新增 %1$d 个库，当前共 %2$d 个库 / %3$d 个文件</string>
+    <string name="index_incremental_none">未发现新增的文档库</string>
+    <string name="rebuild_actions_title">索引更新</string>
+    <string name="rebuild_full">全量更新</string>
+    <string name="rebuild_incremental">增量更新</string>
+    <string name="rebuild_custom_title">自定义刷新</string>
+    <string name="rebuild_custom_hint">单库重建</string>
+    <string name="rebuild_more">更多（%1$d）</string>
+    <string name="rebuild_library_action">重建此库</string>
+    <string name="rescanning_library">正在重建「%1$s」…</string>
+    <string name="library_rescanned">「%1$s」已重建：%2$d 个文件</string>
     <string name="scan_failed">扫描失败：%1$s</string>
     <string name="unknown_error">未知错误</string>
     <string name="external_link_blocked">离线模式：无法打开外部链接</string>

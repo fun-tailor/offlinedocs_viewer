@@ -43,7 +43,7 @@ object Shortcuts {
                 val libId = item.optString("libId")
                 val path = item.optString("path")
                 if (libId.isBlank() || path.isBlank()) continue
-                val title = item.optString("title", path).ifBlank { path }
+                val title = sanitizeTitle(item.optString("title", path), path)
                 result.add(PinnedItem(libId, path, title))
             }
             result
@@ -83,7 +83,7 @@ object Shortcuts {
     }
 
     fun pinToHome(context: Context, libId: String, path: String, title: String) {
-        val safeTitle = title.ifBlank { path }
+        val safeTitle = sanitizeTitle(title, path)
         val shortcut = ShortcutInfoCompat.Builder(
             context,
             "doc_" + libId.hashCode() + "_" + path.hashCode()
@@ -106,6 +106,16 @@ object Shortcuts {
 
         if (!supported) {
             Toast.makeText(context, R.string.pin_unsupported, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun sanitizeTitle(raw: String, path: String): String {
+        val fallback = path.trimEnd('/').substringAfterLast('/').ifBlank { path }
+        val value = raw.trim().ifBlank { fallback }
+        return if (value.startsWith("http://", true) || value.startsWith("https://", true)) {
+            fallback
+        } else {
+            value
         }
     }
 
