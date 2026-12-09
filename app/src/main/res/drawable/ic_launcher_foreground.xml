@@ -4,13 +4,25 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+
+    <!-- 1. 顶层文档主体 (纯白，视觉中心) -->
     <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M37,26h24l13,13v43h-37z" />
+        android:fillColor="#FFFFFF"
+        android:pathData="M37,26 h24 l13,13 v43 h-37 z" />
+
+    <!-- 2. 顶层文档折角 (使用背景色，保持柔和的镂空感) -->
     <path
-        android:fillColor="#FFCFD8E3"
-        android:pathData="M61,26l13,13h-13z" />
+        android:fillColor="#CFD8E3"
+        android:pathData="M61,26 l13,13 h-13 z" />
+
+    <!-- 3. 文本行 (主色调深蓝，代表文档内容，长度错落有致，模拟真实段落) -->
     <path
-        android:fillColor="#FF1E88E5"
-        android:pathData="M45,50h24v3h-24zM45,58h24v3h-24zM45,66h17v3h-17z" />
+        android:fillColor="#4682d6"
+        android:pathData="M45,50 h18 v2.5 h-18 z M45,57 h14 v2.5 h-14 z M45,64 h16 v2.5 h-16 z" />
+
+    <!-- 4. 离线/本地标识 (右下角的小向下箭头，隐喻“已保存到本地/离线可用”) -->
+    <path
+        android:fillColor="#4682d6"
+        android:pathData="M62,68 h4 v3 h2 l-4,4 l-4,-4 h2 z" />
+
 </vector>
