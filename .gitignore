@@ -19,3 +19,6 @@ keystore.properties
 /*.md
 !SPEC.md
 !README.md
+
+#sign
+keystore.properties
